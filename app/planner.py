@@ -2860,6 +2860,49 @@ class Planner:
                           if s > 0 and c > 0)
         return positive[0] if positive else (None, 0)
 
+    def _season_remap(self, season: int,
+                      local_counts: dict[int, int],
+                      tmdb_counts: dict[int, int]
+                      ) -> tuple[Optional[int], int]:
+        """本地季号 → (TMDB 季号, 集号偏移)。
+
+        用于「本地按官方分季，TMDB 合并成一季」的情况：
+
+            本地 S1(13) + S2(12) + S3(5)
+            TMDB 只有 S1(30)
+
+            本地 S2 → (TMDB 1, +13)   取 TMDB S01E14 当 S2E01
+            本地 S3 → (TMDB 1, +25)
+
+        返回 (None, 0) 表示不需要换算，按原季号取。
+        """
+        if not tmdb_counts:
+            return None, 0
+        if season in tmdb_counts:
+            return None, 0            # TMDB 有这个季，正常取
+        if season <= 0:
+            return None, 0            # 第 0 季（特别篇）不换算
+        # 前置季集数之和：优先用本地已知的集数
+        offset = 0
+        for prev in range(1, season):
+            cnt = local_counts.get(prev) or tmdb_counts.get(prev) or 0
+            if not cnt:
+                return None, 0        # 前置季集数不明，不敢猜
+            offset += cnt
+        if offset <= 0:
+            return None, 0
+        # 找到能容纳 offset+1 的 TMDB 季
+        n = 1
+        acc = 0
+        for num in sorted(tmdb_counts):
+            if num <= 0:
+                continue
+            if acc + tmdb_counts[num] >= offset + 1:
+                return num, offset - acc
+            acc += tmdb_counts[num]
+            n = num
+        return None, 0
+
     def _cumulative_offset(self, season: int, eps: list[int],
                            counts: dict[int, int]) -> int:
         """判断某季是否用了累计集号，返回需要减掉的偏移量（0 表示不改）。
@@ -4312,11 +4355,18 @@ class Planner:
                 english_title = ""
             seasons = sorted({s for _, s, ep, _, _ in resolved
                               if s is not None and ep is not None})
+            # 本地每季实际有多少集：用于「TMDB 合并成一季」时的集号换算
+            local_season_counts: dict[int, int] = {}
+            for _, _s, _ep, _, _ in resolved:
+                if _s is None or _ep is None:
+                    continue
+                local_season_counts[_s] = local_season_counts.get(_s, 0) + 1
             source_empty = False
             # 副标题用哪个来源：由设置里的「副标题」下拉决定
             sub_source, sub_sid = self.subtitle_ref(
                 plan, name_source, name_sid)
             for s in seasons:
+                ep_offset = 0
                 # 是否联网只由「副标题」设置决定，**不能**因为文件名里
                 # 已经有副标题就跳过——那样选了 TMDB/豆瓣 也永远拿不到
                 # 站点的分集名（曾在日式集号能正常提取后暴露）。
@@ -4335,15 +4385,37 @@ class Planner:
                     tmdb_id = plan.identity.tmdb_id
                     fetch_titles = getattr(self.metadata,
                                            "season_episode_titles", None)
+                    # 每季都必须重新取：不能沿用上一季的 data，
+                    # 否则 S2 会把 S1 的标题再写一遍（键错位）。
                     data = {}
                     if tmdb_id and fetch_titles:
+                        # 本地按官方分季、TMDB 合成一季时：
+                        # 把本地季号换算到 TMDB 的季，集号加上前置季偏移。
+                        # 例：本地 S2E01 → TMDB S01E14（S1 共 13 集）。
+                        remap_season, ep_offset = self._season_remap(
+                            s, local_season_counts, season_counts)
+                        fetch_season = (s if remap_season is None
+                                        else remap_season)
                         try:
-                            data = fetch_titles(tmdb_id, s) or {}
+                            data = fetch_titles(tmdb_id, fetch_season) or {}
                         except Exception as exc:
                             self.log(f"单集副标题获取失败：{exc}")
                             data = {}
-                for ep_num, ep_title in (data or {}).items():
-                    online_subs[(s, ep_num)] = ep_title
+                    if data and ep_offset:
+                        notes.append(
+                            f"本地第 {s} 季在网站上没有独立条目，"
+                            f"已按累计集号取用第 {fetch_season} 季的"
+                            f"第 {ep_offset + 1} 集起的副标题"
+                            f"（文件名仍写作 S{s:02d}Exx）。")
+                if ep_offset:
+                    # 本地 S2E01 ←→ TMDB S1 第 14 集：偏移加在本地集号上
+                    for ep_num, ep_title in (data or {}).items():
+                        local_ep = ep_num - ep_offset
+                        if local_ep >= 1:
+                            online_subs[(s, local_ep)] = ep_title
+                else:
+                    for ep_num, ep_title in (data or {}).items():
+                        online_subs[(s, ep_num)] = ep_title
             if source_empty:
                 label = NAMING_SOURCE_LABELS.get(name_source, name_source)
                 self._mark(plan, qc.name_source_no_episodes(label))
