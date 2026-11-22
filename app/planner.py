@@ -4445,9 +4445,14 @@ class Planner:
                 if s is None:
                     continue
                 seen[s] = seen.get(s, 0) + 1
-            for sd in mr.season_dirs:
-                if is_subs_dir(sd.name):
-                    continue
+            # 按季号排序输出：磁盘顺序在 Windows 下是字母序，
+            # 「第五季」会排在「第四季」后面，看起来像跳号。
+            _sorted_season_dirs = sorted(
+                (d for d in mr.season_dirs if not is_subs_dir(d.name)),
+                key=lambda d: (season_from_dir(d.name) is None,
+                               season_from_dir(d.name) or 0,
+                               d.name))
+            for sd in _sorted_season_dirs:
                 s = season_from_dir(sd.name)
                 if s is None:
                     continue
