@@ -23,7 +23,9 @@ KNOWN_EXTS = VIDEO_EXTS | SUB_EXTS | AUDIO_EXTS | {
 # 以前整批文件解析不出季集，只能人工处理。
 RE_SXXEXX = re.compile(
     r"(?i)(?<![A-Za-z0-9])S([0-9Oil]{1,2})\s*[._ -]?\s*E(?:P)?(\d{1,4})"
-    r"(?:\s*[-~]\s*E?(\d{1,4}))?(?![0-9])")
+    # 集号范围：终点最多 3 位（一季不会有 4 位数集号），
+    # 且后面不能紧跟 p/i（2160p 这类分辨率不能当范围终点）。
+    r"(?:\s*[-~]\s*E?(\d{1,3})(?![0-9pPiI]))?(?![0-9])")
 
 
 def _season_digits(raw: str) -> int:
