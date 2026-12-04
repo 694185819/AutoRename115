@@ -270,6 +270,12 @@ def _remove_span(text: str, start: int, end: int) -> str:
 
 def _clean_title_prefix(text: str, original_name: str) -> str:
     """清洗 SxxExx 之前的片名部分，去掉年份/规格/括号。"""
+    # 「Season.」这类冗余季标记：整串里后面紧跟 SxxExx，它本身不是片名。
+    #   一念永恒(分季版).Season.S04E01.xxx  → 片名「一念永恒」
+    # 只在整串确实带 SxxExx 时才剥，避免误伤 The.Season.of.Witch。
+    if re.search(r"(?i)S\d{1,2}\s*[._ -]?\s*E\d", original_name or ""):
+        text = re.sub(r"(?i)(?<![A-Za-z])(?:Season|Series)(?![A-Za-z0-9])",
+                      " ", text)
     t = RE_PROVIDER_ID.sub(" ", text)
     t = RE_COLLECTION.sub(" ", t)
     t = RE_SEASON_LABEL.sub(" ", t)
@@ -454,6 +460,11 @@ def parse_name(raw: str, is_dir: bool = False,
 
     text = _strip_release_group(text)
     text = _strip_title_descriptor(text)
+    # 冗余的 Season/Series 词：只在「前后都是分隔符或紧跟 SxxExx」时剥离。
+    #   一念永恒(分季版).Season.S04E01.xxx  → 剥掉 Season，片名「一念永恒」
+    #   Show.Season.S02E05.title            → 剥掉 Season
+    #   The.Season.of.Witch                 → 保留（Season 是片名用词）
+    #   Show Season 2                       → 保留（由季标记规则处理）
     text = RE_SEASON_LABEL.sub(" ", text)
     text = RE_PROVIDER_ID.sub(" ", text)
     text = RE_COLLECTION.sub(" ", text)
